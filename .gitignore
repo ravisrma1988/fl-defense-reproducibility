@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.log
+*.bak*
+*.preopt
+*.preqvec
+*.prediag
+results/
+data/
+*.pt
+*.pth
+.DS_Store

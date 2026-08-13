@@ -263,6 +263,11 @@ def poison_client_data(x, y, attack, poison_frac):
 
 
 def compute_attack_success_rate(model, x_test, y_test, attack, device):
+    # Stat-Opt is untargeted model poisoning. There is no targeted ASR,
+    # so report 0.0 and use accuracy degradation as the attack outcome.
+    if attack == "stat_opt":
+        return 0.0
+
     """Fraction of triggered/relabeled test samples that the model now
     classifies as the attacker's target class (excludes samples already
     of that class, to only measure induced misclassification)."""
@@ -736,7 +741,7 @@ def main():
                               "fltrust", "fldetector", "geometric_median",
                               "bulyan", "centered_clipping", "robust_lr"])
     ap.add_argument("--schedule", required=True, choices=["gradual", "constant"])
-    ap.add_argument("--attack", required=True, choices=["label_flip", "backdoor"])
+    ap.add_argument("--attack", required=True, choices=["label_flip", "backdoor", "stat_opt"])
     ap.add_argument("--dataset", default="femnist", choices=["femnist", "har"])
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--output_dir", required=True)
@@ -761,6 +766,11 @@ def main():
                      help="multiplicative LR decay applied every round; 1.0 = no decay")
     ap.add_argument("--malicious_frac", type=float, default=0.2)  # TUNE
     ap.add_argument("--eval_every", type=int, default=10)
+    ap.add_argument("--statopt_gamma", type=float, default=1.0,
+                     help="Stat-Opt perturbation magnitude, as a multiple of "
+                          "the benign update norm. 1.0 means the adversary "
+                          "submits a vector as large as the honest mean but "
+                          "opposed in direction.")
     ap.add_argument("--bandwidth_bits", type=int, default=None,
                      help="override the quantization bit-width implied by "
                           "--constraint_bandwidth. Diagnostic use: lets the "
@@ -881,26 +891,55 @@ def main():
 
         current_lr = args.lr * (args.lr_decay ** round_idx)
 
+        # Stat-Opt is a MODEL poisoning attack: malicious clients do not
+        # train on poisoned data; their submitted updates are crafted after
+        # benign client updates have been collected.
+        statopt = (args.attack == "stat_opt")
+
         client_updates = []
         for cid in selected:
             x, y = train_clients[cid]
+            if statopt and cid in malicious_ids:
+                # Stat-Opt malicious clients do not poison their local data.
+                # Their submitted updates are fabricated after benign updates
+                # have been collected below.
+                continue
+
             if cid in malicious_ids:
-                # Poisoning depends only on (client, poison_frac). Under the
-                # constant schedule poison_frac never changes, so this was
-                # rebuilding an identical tensor every round for every
-                # malicious client. Cache keyed on the fraction; the gradual
-                # schedule still recomputes whenever it actually moves.
+                # Existing data-poisoning path for label_flip/backdoor.
                 key = (cid, round(poison_frac, 6))
                 if key not in poison_cache:
                     poison_cache.clear()
                     poison_cache[key] = poison_client_data(
                         x, y, args.attack, poison_frac)
                 x, y = poison_cache[key]
+
             params = local_train(global_model, x, y, epochs_map[cid], current_lr, device,
                                   args.dataset, momentum=args.momentum)
             flat = flatten_params(params)
             flat = quantize_update(flat, args.constraint_bandwidth)
             client_updates.append(flat)
+
+        if statopt and client_updates:
+            # Stat-Opt: adversary submits the negated sign of the
+            # benign-update mean, scaled by gamma.
+            benign_mean = torch.stack(client_updates).mean(dim=0)
+            direction = -torch.sign(benign_mean)
+            # Scale relative to the benign update magnitude. An absolute gamma
+            # is uninterpretable here because a sign vector gives every
+            # coordinate the same magnitude, whereas benign coordinates span
+            # several orders of magnitude across layers. Dividing by sqrt(d)
+            # makes ||mal_update|| equal to gamma * ||benign_mean||, so gamma
+            # is a multiplier on the honest update norm.
+            d = benign_mean.numel()
+            scale = benign_mean.norm() / (d ** 0.5)
+            mal_update = args.statopt_gamma * scale * direction
+
+            n_mal_this_round = sum(
+                1 for c in selected if c in malicious_ids
+            )
+            for _ in range(n_mal_this_round):
+                client_updates.append(mal_update.clone())
 
         stacked = torch.stack(client_updates)
 

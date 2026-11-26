@@ -10,3 +10,4 @@ data/
 *.pt
 *.pth
 .DS_Store
+*.swp

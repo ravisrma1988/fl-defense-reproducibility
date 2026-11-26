@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# LEGACY SCRIPT, kept for provenance: it uses the earlier ten-rule classification (robust LR and FLTrust as cross-round) and the original result tree.
+# To reproduce the numbers of the article from the published CSVs, run: python3 src/reproduce_paper.py --check
 """
 analyze_mechanism.py -- tests the paper's central claim on completed data.
 

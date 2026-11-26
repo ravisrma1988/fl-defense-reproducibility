@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# LEGACY SCRIPT, kept for provenance: it reads per-run metrics.json files under ../results (not published here) and groups FLTrust as cross-round, an earlier classification.
+# To reproduce the numbers of the article from the published CSVs, run: python3 src/reproduce_paper.py --check
 """
 analyze_v4.py -- every corrected number the manuscript needs, in one pass.
 

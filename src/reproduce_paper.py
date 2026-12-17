@@ -232,7 +232,7 @@ EXPECTED = {
     "n_above": 35, "n_sig": 24,
     "Rraw_femnist": 2.368, "Radj_femnist": 2.374, "Rraw_har": 2.461, "Radj_har": 2.461,
     "T5_femnist_label_flip": (2.35, 0.105), "T5_femnist_backdoor": (2.28, 0.127), "T5_femnist_model_poisoning": None,
-    "T5_har_label_flip": (3.16, 0.024), "T5_har_backdoor": (1.82, 0.127), "T5_har_model_poisoning": (3.83, 0.087),
+    "T5_har_label_flip": (3.16, 0.024), "T5_har_backdoor": (1.82, 0.127), "T5_har_model_poisoning": (2.79, 0.117),
     "T6_femnist_label_flip": (0.2513, 0.1300, 1.93, 0.0343), "T6_femnist_backdoor": (0.2471, 0.1286, 1.92, 0.0364),
     "T6_har_label_flip": (0.1996, 0.0692, 2.88, 0.0040), "T6_har_backdoor": (0.2402, 0.1116, 2.15, 0.0384),
     "F6_femnist_label_flip_30": 1.72, "F6_femnist_label_flip_50": 2.03, "F6_femnist_label_flip_100": 1.64,

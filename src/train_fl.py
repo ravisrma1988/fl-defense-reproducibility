@@ -596,6 +596,7 @@ def agg_fldetector_full(flats, history, client_ids, window=5, thresh=2.0):
         have.append(i)
 
     if len(have) < 3:
+        AGG_DIAG["fallback"] = 1
         return flats.mean(dim=0)
 
     devs = torch.zeros(n, device=flats.device)
@@ -604,11 +605,14 @@ def agg_fldetector_full(flats, history, client_ids, window=5, thresh=2.0):
     sel = devs[have]
     mu, sd = sel.mean(), sel.std()
     if sd < 1e-12:
+        AGG_DIAG["fallback"] = 1
         return flats.mean(dim=0)
     z = (devs - mu) / sd
     keep = [i for i in range(n) if i not in have or z[i] <= thresh]
     if not keep:
+        AGG_DIAG["fallback"] = 1
         return flats.mean(dim=0)
+    AGG_DIAG["kept"] = list(keep)
     return flats[keep].mean(dim=0)
 
 
@@ -627,6 +631,7 @@ def agg_reputation(flats, reputation, client_ids, decay=0.9, floor=0.05):
     w = torch.tensor([max(reputation.get(c, 1.0), floor) for c in client_ids],
                      device=flats.device, dtype=flats.dtype)
     w = w / w.sum().clamp(min=1e-12)
+    AGG_DIAG["weights"] = w.detach().clone()
     agg = (flats * w.unsqueeze(1)).sum(dim=0)
 
     # Reputation is scored against the coordinate-wise median, NOT against the
@@ -747,6 +752,7 @@ def aggregate(client_flat_updates, defense, foolsgold_history=None, client_ids=N
         weights = 1.0 - max_sim
         weights = weights.clamp(min=0.01)
         weights = weights / weights.sum()
+        AGG_DIAG["weights"] = weights.detach().clone()
         return (flats * weights.unsqueeze(1)).sum(dim=0)
 
     elif defense == "fltrust":
@@ -776,6 +782,7 @@ def aggregate(client_flat_updates, defense, foolsgold_history=None, client_ids=N
         if trust_scores.sum() <= 0:
             return root_flat  # fallback: nobody trusted, just use server's own update
         weights = trust_scores / trust_scores.sum()
+        AGG_DIAG["weights"] = weights.detach().clone()
         stacked_norm = torch.stack(normalized_updates)
         return (stacked_norm * weights.unsqueeze(1)).sum(dim=0)
 
@@ -816,6 +823,8 @@ def aggregate(client_flat_updates, defense, foolsgold_history=None, client_ids=N
             keep_mask = torch.ones_like(dev_t, dtype=torch.bool)
         if keep_mask.sum() == 0:
             keep_mask = torch.ones_like(dev_t, dtype=torch.bool)  # fallback: don't exclude everyone
+            AGG_DIAG["fallback"] = 1
+        AGG_DIAG["kept"] = [i for i in range(n) if bool(keep_mask[i])]
         return flats[keep_mask].mean(dim=0)
 
     else:
@@ -982,6 +991,7 @@ def main():
     prev_aggregate = None      # carried across rounds for centered clipping
 
     history_rows = []
+    diag_rows = []             # logging only
     session_t0 = time.time()
 
     for round_idx in range(args.rounds):
@@ -1009,6 +1019,7 @@ def main():
         statopt = (args.attack == "stat_opt")
 
         client_updates = []
+        row_cids = []          # client id of each entry appended to client_updates (alignment fix)
         for cid in selected:
             x, y = train_clients[cid]
             if statopt and cid in malicious_ids:
@@ -1031,6 +1042,7 @@ def main():
             flat = flatten_params(params)
             flat = quantize_update(flat, args.constraint_bandwidth)
             client_updates.append(flat)
+            row_cids.append(cid)
 
         if statopt and client_updates:
             # Stat-Opt: adversary submits the negated sign of the
@@ -1047,11 +1059,11 @@ def main():
             scale = benign_mean.norm() / (d ** 0.5)
             mal_update = args.statopt_gamma * scale * direction
 
-            n_mal_this_round = sum(
-                1 for c in selected if c in malicious_ids
-            )
-            for _ in range(n_mal_this_round):
-                client_updates.append(mal_update.clone())
+            # ALIGNMENT FIX: place each update at its client's position in `selected`, so that row i
+            # of the stacked matrix belongs to client selected[i] (identity-keyed rules depend on this).
+            benign_by_cid = dict(zip(row_cids, client_updates))
+            client_updates = [mal_update.clone() if c in malicious_ids else benign_by_cid[c]
+                              for c in selected]
 
         stacked = torch.stack(client_updates)
 
@@ -1072,6 +1084,29 @@ def main():
                               fldfull_history=fldfull_history,
                               reputation=reputation)
         prev_aggregate = agg_flat.detach().clone()
+
+        # ---- logging only: per-round diagnostics (nothing here feeds back into training) ----
+        with torch.no_grad():
+            mal_rows = [i for i, c in enumerate(selected) if c in malicious_ids]
+            ben_rows = [i for i, c in enumerate(selected) if c not in malicious_ids]
+            row_norms = stacked.norm(dim=1)
+            drow = {"round": round_idx + 1, "n_rows": int(stacked.size(0)), "n_mal_present": len(mal_rows),
+                    "nonfinite_updates": int((~torch.isfinite(stacked)).sum().item()),
+                    "nonfinite_aggregate": int((~torch.isfinite(agg_flat)).sum().item()),
+                    "agg_norm": float(agg_flat.norm().item()),
+                    "benign_norm_mean": float(row_norms[ben_rows].mean().item()) if ben_rows else "",
+                    "mal_norm_mean": float(row_norms[mal_rows].mean().item()) if mal_rows else "",
+                    "mal_weight_share": "", "n_kept": "", "n_mal_kept": "", "n_mal_excluded": "",
+                    "fallback_mean": AGG_DIAG.get("fallback", 0)}
+            if "weights" in AGG_DIAG:
+                wv = AGG_DIAG["weights"]
+                drow["mal_weight_share"] = float(wv[mal_rows].sum().item()) if mal_rows else 0.0
+            if "kept" in AGG_DIAG:
+                kept = set(AGG_DIAG["kept"])
+                drow["n_kept"] = len(kept)
+                drow["n_mal_kept"] = sum(1 for i in mal_rows if i in kept)
+                drow["n_mal_excluded"] = sum(1 for i in mal_rows if i not in kept)
+            diag_rows.append(drow)
 
         if args.defense == "fldetector_full":
             # The global parameter step is agg_flat itself, since the server
@@ -1151,6 +1186,11 @@ def main():
         writer = csv.DictWriter(f, fieldnames=list(history_rows[0].keys()))
         writer.writeheader()
         writer.writerows(history_rows)
+
+    with open(os.path.join(args.output_dir, "diag.csv"), "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(diag_rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(diag_rows)
 
     print(f"\n[train_fl] DONE in {total_time/60:.1f} min | "
           f"final_acc={final_acc:.4f} final_asr={final_asr:.4f}")

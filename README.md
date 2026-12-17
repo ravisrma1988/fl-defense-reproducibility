@@ -37,7 +37,7 @@ A control of 120 fixed-seed runs places the hardware non-determinism floor at
 exactly zero on UCI HAR, where every repeat is bit-identical; on FEMNIST the
 floor is small and removing it changes the clean-condition ratio only from
 2.368 to 2.374. A model poisoning campaign shows the difference persisting on
-UCI HAR (ratio 3.83), while on FEMNIST all four cross-round rules and two
+UCI HAR (ratio 2.79), while on FEMNIST all four cross-round rules and two
 per-round rules fall to chance accuracy. A participation study does not
 support staleness as the explanation: on UCI HAR the gap is smallest where
 participation is thinnest, and FEMNIST shows no monotone trend.
@@ -98,7 +98,7 @@ runs) and a randomness-source analysis (696 runs). Their per-run results are
 provided as CSV files with the article's supplementary material (Tables S2, S6
 and S7). The seed-separated variant of the simulator used for the
 randomness-source analysis differs from `src/train_fl.py` only by four optional
-seed arguments and is available from the authors on request.
+seed arguments and is included as `src/train_fl_r34.py`.
 
 Executed on a single NVIDIA B200 MIG slice (45 GB, 30 SMs).
 
